@@ -1,5 +1,11 @@
 # DAXRay master plan
 
+## Active initiative — Run .NET 10 tests on pushes and pull requests
+
+Use GitHub Actions to restore the solution and run the complete .NET 10 test suite in Release mode on every push and pull request. Limit repository permissions to read access.
+
+Validate the workflow locally and run the equivalent Release tests with cached packages. Record local results separately from any future hosted run.
+
 ## Verified locally — Upgrade all projects to .NET 10
 
 Core, CLI and Tests target `net10.0`. The offline Release build with SDK 10.0.403 produced zero warnings and errors. The CLI host trace confirmed runtime 10.0.14.
