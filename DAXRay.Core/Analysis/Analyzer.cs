@@ -3,6 +3,7 @@
 using DAXRay.Core.Models;
 using DAXRay.Core.Utils;
 
+// @decision A bracket reference anywhere suppresses a candidate, even without a resolved dependency graph.
 public class Analyzer
 {
     public IEnumerable<string> FindUnusedMeasures(
@@ -19,7 +20,31 @@ public class Analyzer
             .Where(allMeasures.Contains)   // ✅ keep only true measures
             .ToHashSet();
 
+        var referenced = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var measure in measures)
+        {
+            var expression = measure.Expression;
+            for (var i = 0; i < expression.Length; i++)
+            {
+                if (expression[i] != '[') continue;
+                var start = ++i;
+                while (i < expression.Length)
+                {
+                    // A stray opening bracket in a string or comment must not mask a later identifier.
+                    if (expression[i] == '[') start = i + 1;
+                    if (expression[i] == ']')
+                    {
+                        if (i + 1 == expression.Length || expression[i + 1] != ']') break;
+                        i++;
+                    }
+                    i++;
+                }
+                referenced.Add(expression[start..i].Replace("]]", "]"));
+            }
+        }
+
         return measures
+            .Where(m => !referenced.Contains(m.Name))
             .Where(m => !normalizedUsed.Contains(NameNormalizer.Normalize($"{m.Table}.{m.Name}")))
             .Select(m => $"{m.Table}.{m.Name}");
     }
@@ -29,7 +54,7 @@ public class Analyzer
         return measures
             .GroupBy(m => m.Table)
             .SelectMany(g =>
-                g.GroupBy(m => NormalizeExpression(m.Expression))
+                g.GroupBy(m => m.Expression.Trim())
                  .Where(gg => gg.Count() > 1)
                  .Select(gg => new DuplicateMeasureGroup
                  {
@@ -55,19 +80,6 @@ public class Analyzer
             .Count();
     }
 
-    private string NormalizeExpression(string expression)
-    {
-        if (string.IsNullOrWhiteSpace(expression))
-            return string.Empty;
-
-        return expression
-            .Replace(" ", string.Empty)
-            .Replace("\t", string.Empty)
-            .Replace("\n", string.Empty)
-            .Replace("\r", string.Empty)
-            .ToLowerInvariant();
-    }
-
     public UnknownReferencesResult FindUnknownReferences(
         IEnumerable<MeasureDefinition> measures,
         IEnumerable<ReportMeasureUsage> reportUsages)
@@ -84,19 +96,8 @@ public class Analyzer
 
         var result = new UnknownReferencesResult();
 
-        foreach (var u in unknowns)
-        {
-            // Heuristic: if it's "table.column" → treat as column
-            if (u.Contains('.') && char.IsLower(u.Split('.').LastOrDefault()?.FirstOrDefault() ?? 'a'))
-            {
-                result.Columns.Add(u);
-            }
-            else
-            {
-                result.BrokenMeasures.Add(u);
-            }
-        }
-
+        // Report parsers collect only explicit Measure nodes.
+        result.BrokenMeasures.AddRange(unknowns.Distinct(StringComparer.OrdinalIgnoreCase));
         return result;
     }
 }

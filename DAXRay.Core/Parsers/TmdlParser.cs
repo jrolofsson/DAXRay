@@ -1,5 +1,6 @@
 ﻿using System.Text.RegularExpressions;
 using DAXRay.Core.Models;
+using DAXRay.Core.Utils;
 
 namespace DAXRay.Core.Parsers
 {
@@ -8,15 +9,17 @@ namespace DAXRay.Core.Parsers
         IEnumerable<MeasureDefinition> ParseFromDirectory(string directoryPath);
     }
 
-    public class TmdlParser : ITmdlParser
+    // @decision Reject incomplete declarations instead of generating misleading empty expressions.
+    public class TmdlParser(SafeFiles? files = null) : ITmdlParser
     {
         public IEnumerable<MeasureDefinition> ParseFromDirectory(string directoryPath)
         {
+            var input = files ?? new();
             var measures = new List<MeasureDefinition>();
 
-            foreach (var file in Directory.GetFiles(directoryPath, "*.tmdl", SearchOption.AllDirectories))
+            foreach (var file in input.Files(directoryPath, "*.tmdl"))
             {
-                var content = File.ReadAllLines(file);
+                var content = input.ReadAllText(file).ReplaceLineEndings("\n").Split('\n');
                 string? currentTable = null;
 
                 for (int i = 0; i < content.Length; i++)
@@ -26,7 +29,7 @@ namespace DAXRay.Core.Parsers
                     // detect table
                     if (line.StartsWith("table ", StringComparison.OrdinalIgnoreCase))
                     {
-                        currentTable = line.Split(' ', 2)[1].Trim();
+                        currentTable = line.Split(' ', 2)[1].Trim().Trim('\'').Replace("''", "'");
                         continue;
                     }
 
@@ -34,8 +37,8 @@ namespace DAXRay.Core.Parsers
                     if (line.StartsWith("measure ", StringComparison.OrdinalIgnoreCase))
                     {
                         // 1️⃣ Extract measure name
-                        var match = Regex.Match(line, @"measure\s+(?:'([^']+)'|(\S+))\s*=");
-                        if (!match.Success) continue;
+                        var match = Regex.Match(line, @"^measure\s+(?:'((?:[^']|'')+)'|(\S+))\s*=", RegexOptions.NonBacktracking | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+                        if (!match.Success || string.IsNullOrEmpty(currentTable)) throw new InvalidDataException();
 
                         var name = !string.IsNullOrEmpty(match.Groups[1].Value)
                             ? match.Groups[1].Value
@@ -56,6 +59,7 @@ namespace DAXRay.Core.Parsers
                                 exprLines.Add(content[i]);
                                 i++;
                             }
+                            if (i == content.Length) throw new InvalidDataException();
                             expression = string.Join(Environment.NewLine, exprLines);
                         }
                         else if (!string.IsNullOrEmpty(afterEquals)) // inline
@@ -80,10 +84,11 @@ namespace DAXRay.Core.Parsers
                             expression = string.Join(Environment.NewLine, exprLines);
                         }
 
+                        if (string.IsNullOrWhiteSpace(expression)) throw new InvalidDataException();
                         measures.Add(new MeasureDefinition
                         {
                             Table = currentTable ?? "Unknown",
-                            Name = name.Trim(),
+                            Name = name.Trim().Replace("''", "'"),
                             Expression = expression.Trim()
                         });
                     }

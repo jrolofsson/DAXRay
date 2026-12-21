@@ -1,21 +1,19 @@
 ﻿### 📊 Totals
 - **Total measures**: 2
 - **Used measures**: 1
-- **Unused measures**: 1
+- **Potentially unused measures**: 1
 - **Duplicate definitions**: 1
 
-### 🗑️ Unused Measures
+### Potentially Unused Measures
 - Sales.NetRevenue
 
 ### 🔁 Duplicate Measures
 #### Table: Sales
 
-```dax
-SUM(Sales[Revenue])-SUM(Sales[Cost])
-```
+SUM&#40;Sales&#91;Revenue&#93;&#41;&#45;SUM&#40;Sales&#91;Cost&#93;&#41;
 **Measures:**
-- MeasureDefinition { Table = Sales, Name = NetRevenue, Expression = , DisplayFolder = , Description =  }
-- MeasureDefinition { Table = Sales, Name = Profit, Expression = , DisplayFolder = , Description =  }
+- Sales.NetRevenue
+- Sales.Profit
 
 ### 📊 Measure Usage Heatmap
 

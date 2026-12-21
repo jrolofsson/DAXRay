@@ -4,6 +4,10 @@ namespace DAXRay.Core;
 
 public class ModelAnalysisResult
 {
+    public List<string> Diagnostics { get; } = new();
+    public bool IsComplete => Diagnostics.Count == 0;
+    public UnknownReferencesResult UnknownReferences { get; set; } = new();
+    public string? LogicalId { get; set; }
     public string ModelName { get; set; } = string.Empty;
     public List<MeasureDefinition> Measures { get; set; } = new();
     public List<ReportMeasureUsage> Usages { get; set; } = new();

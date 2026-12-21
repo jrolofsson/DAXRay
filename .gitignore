@@ -47,3 +47,6 @@ Thumbs.db
 output/
 *.daxray/
 .vs
+*.csproj.user
+.worktrees/
+tmp/

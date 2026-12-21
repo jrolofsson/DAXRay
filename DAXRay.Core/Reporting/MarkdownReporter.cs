@@ -1,4 +1,5 @@
-﻿namespace DAXRay.Core.Reporting;
+// @decision Encode repository text before interpolation to keep Markdown structure fixed.
+namespace DAXRay.Core.Reporting;
 
 using DAXRay.Core.Models;
 using DAXRay.Core.Utils;
@@ -6,6 +7,24 @@ using System.Text;
 
 public class MarkdownReporter
 {
+    /// <summary>Render user-controlled text as a single plain Markdown cell.</summary>
+    public static string Escape(string value)
+    {
+        var result = new StringBuilder();
+        foreach (var rune in value.EnumerateRunes())
+        {
+            if (Rune.IsLetterOrDigit(rune) || rune.Value is ' ' or '.')
+                result.Append(rune.ToString());
+            else if (Rune.IsControl(rune) || Rune.IsWhiteSpace(rune) ||
+                     Rune.GetUnicodeCategory(rune) == System.Globalization.UnicodeCategory.Format)
+                result.Append(' ');
+            else
+                result.Append($"&#{rune.Value};");
+        }
+        return result.ToString();
+    }
+
+    /// <summary>Render direct-reference coverage and candidate lists for review.</summary>
     public string RenderSummary(
         IEnumerable<MeasureDefinition> measures,
         IEnumerable<ReportMeasureUsage> usages,
@@ -19,8 +38,8 @@ public class MarkdownReporter
         // Totals
         sb.AppendLine("### 📊 Totals");
         sb.AppendLine($"- **Total measures**: {measures.Count()}");
-        sb.AppendLine($"- **Used measures**: {usages.SelectMany(u => u.MeasureRefs).Distinct().Count()}");
-        sb.AppendLine($"- **Unused measures**: {unused.Count()}");
+        sb.AppendLine($"- **Used measures**: {new Analysis.Analyzer().CountUsedMeasures(measures, usages)}");
+        sb.AppendLine($"- **Potentially unused measures**: {unused.Count()}");
         sb.AppendLine($"- **Duplicate definitions**: {duplicates.Count()}");
         if (unknowns != null)
         {
@@ -28,13 +47,13 @@ public class MarkdownReporter
         }
         sb.AppendLine();
 
-        // Unused measures
+        // Potentially unused measures
         if (unused.Any())
         {
-            sb.AppendLine("### 🗑️ Unused Measures");
+            sb.AppendLine("### Potentially Unused Measures");
             foreach (var u in unused.OrderBy(x => x))
             {
-                sb.AppendLine($"- {u}");
+                sb.AppendLine($"- {Escape(u)}");
             }
             sb.AppendLine();
         }
@@ -45,22 +64,22 @@ public class MarkdownReporter
             sb.AppendLine("### 🔁 Duplicate Measures");
             foreach (var group in duplicates)
             {
-                sb.AppendLine($"#### Table: {group.Table}");
+                sb.AppendLine($"#### Table: {Escape(group.Table)}");
                 sb.AppendLine();
-                sb.AppendLine("```dax");
-                sb.AppendLine(group.Expression);
-                sb.AppendLine("```");
+                sb.AppendLine(Escape(group.Expression));
                 sb.AppendLine("**Measures:**");
                 foreach (var m in group.Measures)
                 {
-                    sb.AppendLine($"- {m}");
+                    sb.AppendLine($"- {Escape(m.Table)}.{Escape(m.Name)}");
                 }
                 sb.AppendLine();
             }
         }
 
         // Heatmap
-        if (reportMeasureMap != null && reportMeasureMap.Count != 0)
+        if (reportMeasureMap != null && (long)reportMeasureMap.Count * measures.Count() > 250_000)
+            sb.AppendLine("Heatmap omitted due to size. See JSON for report usage.");
+        else if (reportMeasureMap != null && reportMeasureMap.Count != 0)
         {
             sb.AppendLine("### 📊 Measure Usage Heatmap");
             sb.AppendLine();
@@ -76,7 +95,7 @@ public class MarkdownReporter
                 .ToList();
 
             // Header with usage count
-            sb.AppendLine("| Measure | " + string.Join(" | ", reports) + " | Usage Count |");
+            sb.AppendLine("| Measure | " + string.Join(" | ", reports.Select(Escape)) + " | Usage Count |");
             sb.AppendLine("|---------|" + string.Join("|", reports.Select(_ => "---------")) + "|-------------|");
 
             // Rows
@@ -85,7 +104,7 @@ public class MarkdownReporter
                 var prettyName = $"{measure.Table}.{measure.Name}";
                 var normalized = NameNormalizer.Normalize(prettyName);
 
-                var row = new List<string> { prettyName };
+                var row = new List<string> { Escape(prettyName) };
                 int count = 0;
 
                 foreach (var report in reports)
@@ -112,7 +131,7 @@ public class MarkdownReporter
                 sb.AppendLine("#### Measures not found");
                 foreach (var bm in unknowns.BrokenMeasures.OrderBy(x => x))
                 {
-                    sb.AppendLine($"- {bm}");
+                    sb.AppendLine($"- {Escape(bm)}");
                 }
                 sb.AppendLine();
             }
@@ -121,7 +140,7 @@ public class MarkdownReporter
                 sb.AppendLine("#### Column references");
                 foreach (var col in unknowns.Columns.OrderBy(x => x))
                 {
-                    sb.AppendLine($"- {col}");
+                    sb.AppendLine($"- {Escape(col)}");
                 }
                 sb.AppendLine();
             }

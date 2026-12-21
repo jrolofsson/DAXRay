@@ -1,109 +1,85 @@
-﻿using DAXRay.Core;
-using DAXRay.Core.Parsers;
-using DAXRay.Core.Analysis;
-using DAXRay.Core.Reporting;
+// @decision Only fixed messages and numeric counts reach pipeline logs.
+using DAXRay.Core;
+using DAXRay.Core.Utils;
 
-// ---------------------------------------------------
-// Check if orchestrator mode is requested
-// ---------------------------------------------------
-if (args.Length > 0 && args[0].Equals("orchestrate", StringComparison.OrdinalIgnoreCase))
+return Cli.Run(args, Console.Out, Console.Error);
+
+public static class Cli
 {
-    var rootPath = args.ElementAtOrDefault(1) ?? ".";
-    var outputPath = args.ElementAtOrDefault(2) ?? "./output";
-
-    Directory.CreateDirectory(outputPath);
-
-    var orchestrator = new Orchestrator();
-    var results = orchestrator.AnalyzeAll(rootPath).ToList();
-
-    // write per-model outputs
-    var jsonReporter = new JsonReporter();
-    foreach (var result in results)
+    /// <summary>Validate arguments before scanning or writing any artifacts.</summary>
+    public static int Run(string[] args, TextWriter output, TextWriter error)
     {
-        var modelOut = Path.Combine(outputPath, result.ModelName);
-        Directory.CreateDirectory(modelOut);
-
-        jsonReporter.Write(result.Measures, Path.Combine(modelOut, "all_measures.json"));
-        jsonReporter.Write(result.Usages, Path.Combine(modelOut, "measures_by_report.json"));
-        jsonReporter.Write(result.UnusedMeasures, Path.Combine(modelOut, "unused_measures.json"));
-        jsonReporter.Write(result.DuplicateMeasures, Path.Combine(modelOut, "duplicates.json"));
-    }
-
-    // consolidated summary with details
-    var mdReporter = new MarkdownReporter();
-    var summaryPath = Path.Combine(outputPath, "summary.md");
-
-    using (var writer = new StreamWriter(summaryPath))
-    {
-        writer.WriteLine("# DAXRay Consolidated Analysis");
-        writer.WriteLine();
-
-        foreach (var result in results)
+        if (args is ["--help"])
         {
-            writer.WriteLine($"## 📂 Model: {result.ModelName}");
-            writer.WriteLine();
+            output.WriteLine("DAXRay [orchestrate [ROOT [OUTPUT]] | --models TABLES --reports REPORT [--output OUTPUT]] [--quiet] [--redact-expressions]");
+            return 0;
+        }
+        try
+        {
+            var options = Parse(args);
+            SafeFiles.EnsureNoLinks(options.Output);
+            if (File.Exists(options.Output) || Directory.Exists(options.Output) &&
+                Directory.EnumerateFileSystemEntries(options.Output).Any())
+            {
+                error.WriteLine("Choose a new or empty output directory.");
+                return 2;
+            }
 
-            var perModelMd = mdReporter.RenderSummary(
-                result.Measures,
-                result.Usages,
-                result.UnusedMeasures,
-                result.DuplicateMeasures,
-                null,                      
-                result.ReportMeasureMap    
-            );
-
-            writer.Write(perModelMd);
+            var scanner = new Orchestrator();
+            var results = options.Report == null
+                ? scanner.AnalyzeAll(options.Input).ToList()
+                : new List<ModelAnalysisResult> { scanner.AnalyzeSingle(options.Input, options.Report) };
+            Artifacts.Write(results, options.Output, options.Redact);
+            if (!options.Quiet) output.WriteLine($"Models analyzed: {results.Count}. Measures: {results.Sum(r => r.Measures.Count)}.");
+            if (results.All(r => r.IsComplete)) return 0;
+            error.WriteLine("Incomplete analysis. Review coverage.json for each model.");
+            return 3;
+        }
+        catch (ArgumentException)
+        {
+            error.WriteLine("Invalid arguments or paths. See --help.");
+            return 2;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException
+            or Newtonsoft.Json.JsonException or InvalidOperationException or NotSupportedException
+            or System.Text.RegularExpressions.RegexMatchTimeoutException or FormatException)
+        {
+            error.WriteLine("Analysis failed. Check input format, permissions, links, scan limits and output location. Discard partial artifacts.");
+            return 1;
         }
     }
 
-    Console.WriteLine($"✅ Orchestration completed. Consolidated report at {summaryPath}");
+    private record Options(string Input, string? Report, string Output, bool Quiet, bool Redact);
 
-    return;
+    /// <summary>Keep positional orchestration and named single-model arguments separate.</summary>
+    private static Options Parse(string[] args)
+    {
+        var all = args.FirstOrDefault()?.Equals("orchestrate", StringComparison.OrdinalIgnoreCase) == true;
+        var flags = new HashSet<string>();
+        var paths = new Dictionary<string, string>();
+        var positional = new List<string>();
+        for (int i = all ? 1 : 0; i < args.Length; i++)
+        {
+            var token = args[i];
+            if (token is "--quiet" or "--redact-expressions")
+            {
+                if (!flags.Add(token)) throw new ArgumentException();
+            }
+            else if (all) positional.Add(ValidPath(token));
+            else if (token is "--models" or "--reports" or "--output" && ++i < args.Length)
+                paths.Add(token, ValidPath(args[i]));
+            else throw new ArgumentException();
+        }
+        if (positional.Count > 2 || !all && (!paths.ContainsKey("--models") || !paths.ContainsKey("--reports")))
+            throw new ArgumentException();
+        var input = all ? positional.FirstOrDefault() ?? "." : paths["--models"];
+        var report = paths.GetValueOrDefault("--reports");
+        if (!Directory.Exists(input) || report != null && !Directory.Exists(report)) throw new ArgumentException();
+        return new(input, report, positional.ElementAtOrDefault(1) ?? paths.GetValueOrDefault("--output") ?? "./output",
+            flags.Contains("--quiet"), flags.Contains("--redact-expressions"));
+    }
+
+    /// <summary>Never consume another option as a missing path.</summary>
+    private static string ValidPath(string token) =>
+        string.IsNullOrWhiteSpace(token) || token.StartsWith('-') ? throw new ArgumentException() : Path.GetFullPath(token);
 }
-
-// ---------------------------------------------------
-// Default single-model analysis (v1 behavior)
-// ---------------------------------------------------
-var modelsPath = args.ElementAtOrDefault(Array.IndexOf(args, "--models") + 1) ?? ".";
-var reportsPath = args.ElementAtOrDefault(Array.IndexOf(args, "--reports") + 1) ?? ".";
-var outputPathSingle = args.ElementAtOrDefault(Array.IndexOf(args, "--output") + 1) ?? "./output";
-
-Directory.CreateDirectory(outputPathSingle);
-
-// Initialize parsers
-var tmdlParser = new TmdlParser();
-var reportParser = new ReportParser();
-
-// Parse input
-var measuresSingle = tmdlParser.ParseFromDirectory(modelsPath).ToList();
-var usagesSingle = reportParser.ParseFromDirectory(reportsPath).ToList();
-
-Console.WriteLine($"Parsed {measuresSingle.Count} measures from TMDL files.");
-foreach (var m in measuresSingle.Take(5))
-{
-    Console.WriteLine($"- {m.Table}.{m.Name}");
-}
-
-// Analyze
-var analyzerSingle = new Analyzer();
-var unusedSingle = analyzerSingle.FindUnusedMeasures(measuresSingle, usagesSingle).ToList();
-var duplicatesSingle = analyzerSingle.FindDuplicates(measuresSingle).ToList();
-
-// Report
-var jsonReporterSingle = new JsonReporter();
-jsonReporterSingle.Write(measuresSingle, Path.Combine(outputPathSingle, "all_measures.json"));
-jsonReporterSingle.Write(usagesSingle, Path.Combine(outputPathSingle, "measures_by_report.json"));
-jsonReporterSingle.Write(unusedSingle, Path.Combine(outputPathSingle, "unused_measures.json"));
-jsonReporterSingle.Write(duplicatesSingle, Path.Combine(outputPathSingle, "duplicates.json"));
-
-var mdReporterSingle = new MarkdownReporter();
-mdReporterSingle.WriteSummary(
-    Path.Combine(outputPathSingle, "summary.md"),
-    measuresSingle,
-    usagesSingle,
-    unusedSingle,
-    duplicatesSingle
-);
-
-Console.WriteLine("✅ DAXRay single-model analysis completed.");
-
